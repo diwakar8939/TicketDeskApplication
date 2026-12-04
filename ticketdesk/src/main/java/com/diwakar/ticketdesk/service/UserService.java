@@ -10,42 +10,46 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
-// The service holds the business logic. Controllers only receive requests and call the service.
 @Service
 public class UserService {
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
 
-    // Spring gives us these two objects automatically (this is called dependency injection)
     public UserService(UserRepository userRepository, PasswordEncoder passwordEncoder) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
     }
 
+    // Public registration: ALWAYS a customer
     public UserResponse register(RegisterRequest request) {
+        return createUser(request, Role.CUSTOMER);
+    }
 
-        // Make the email lowercase so "A@x.com" and "a@x.com" count as the same email
+    // Used by the admin to create agents
+    public UserResponse createAgent(RegisterRequest request) {
+        return createUser(request, Role.AGENT);
+    }
+
+    // One shared method that does the real work for both cases
+    private UserResponse createUser(RegisterRequest request, Role role) {
+
         String email = request.getEmail().trim().toLowerCase();
 
-        // 1. Stop duplicate emails
         if (userRepository.existsByEmail(email)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Email is already registered");
         }
 
-        // 2. Build the user
         User user = new User();
         user.setName(request.getName().trim());
         user.setEmail(email);
-        user.setPassword(passwordEncoder.encode(request.getPassword()));   // hash it, never store plain text
-        user.setRole(Role.CUSTOMER);   // public registration is ALWAYS a customer
+        user.setPassword(passwordEncoder.encode(request.getPassword()));
+        user.setRole(role);
 
-        // 3. Save and return a safe response
         User saved = userRepository.save(user);
         return toResponse(saved);
     }
 
-    // Copies the safe fields from User to UserResponse (skips the password)
     private UserResponse toResponse(User user) {
         UserResponse response = new UserResponse();
         response.setId(user.getId());

@@ -1,5 +1,7 @@
 package com.diwakar.ticketdesk.config;
 
+import com.diwakar.ticketdesk.security.CustomAccessDeniedHandler;
+import com.diwakar.ticketdesk.security.JwtAuthenticationEntryPoint;
 import com.diwakar.ticketdesk.security.JwtAuthenticationFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -16,9 +18,15 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+    private final JwtAuthenticationEntryPoint authenticationEntryPoint;
+    private final CustomAccessDeniedHandler accessDeniedHandler;
 
-    public SecurityConfig(JwtAuthenticationFilter jwtAuthenticationFilter) {
+    public SecurityConfig(JwtAuthenticationFilter jwtAuthenticationFilter,
+                          JwtAuthenticationEntryPoint authenticationEntryPoint,
+                          CustomAccessDeniedHandler accessDeniedHandler) {
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
+        this.authenticationEntryPoint = authenticationEntryPoint;
+        this.accessDeniedHandler = accessDeniedHandler;
     }
 
     @Bean
@@ -30,25 +38,25 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         http
             .csrf(csrf -> csrf.disable())
-
-            // Stateless = the server remembers nobody between requests. The token proves who you are every time.
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
 
             .authorizeHttpRequests(auth -> auth
-                // Open to everyone
                 .requestMatchers("/api/auth/**").permitAll()
                 .requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**").permitAll()
                 .requestMatchers("/error").permitAll()
 
-                // Role rules (Spring adds the "ROLE_" part by itself, so we write only ADMIN / AGENT)
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .requestMatchers("/api/agent/**").hasAnyRole("AGENT", "ADMIN")
 
-                // Everything else: any logged-in user
                 .anyRequest().authenticated()
             )
 
-            // Run our JWT filter before Spring's default login filter
+            // NEW: clean JSON answers for 401 and 403
+            .exceptionHandling(ex -> ex
+                .authenticationEntryPoint(authenticationEntryPoint)   // not logged in -> 401
+                .accessDeniedHandler(accessDeniedHandler)             // wrong role   -> 403
+            )
+
             .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
