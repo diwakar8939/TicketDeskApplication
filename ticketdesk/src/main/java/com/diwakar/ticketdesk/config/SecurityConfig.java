@@ -5,6 +5,7 @@ import com.diwakar.ticketdesk.security.JwtAuthenticationEntryPoint;
 import com.diwakar.ticketdesk.security.JwtAuthenticationFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -48,13 +49,15 @@ public class SecurityConfig {
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .requestMatchers("/api/agent/**").hasAnyRole("AGENT", "ADMIN")
 
+                // NEW: only customers can create tickets (reading is open to any logged-in user)
+                .requestMatchers(HttpMethod.POST, "/api/tickets").hasRole("CUSTOMER")
+
                 .anyRequest().authenticated()
             )
 
-            // NEW: clean JSON answers for 401 and 403
             .exceptionHandling(ex -> ex
-                .authenticationEntryPoint(authenticationEntryPoint)   // not logged in -> 401
-                .accessDeniedHandler(accessDeniedHandler)             // wrong role   -> 403
+                .authenticationEntryPoint(authenticationEntryPoint)
+                .accessDeniedHandler(accessDeniedHandler)
             )
 
             .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
