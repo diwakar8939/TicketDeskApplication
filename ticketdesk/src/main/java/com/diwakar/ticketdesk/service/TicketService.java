@@ -1,5 +1,7 @@
 package com.diwakar.ticketdesk.service;
 
+import com.diwakar.ticketdesk.dto.AssignTicketRequest;
+import com.diwakar.ticketdesk.dto.ChangeStatusRequest;
 import com.diwakar.ticketdesk.dto.CreateTicketRequest;
 import com.diwakar.ticketdesk.dto.TicketResponse;
 import com.diwakar.ticketdesk.dto.UpdateTicketRequest;
@@ -8,6 +10,7 @@ import com.diwakar.ticketdesk.entity.Ticket;
 import com.diwakar.ticketdesk.entity.TicketStatus;
 import com.diwakar.ticketdesk.entity.User;
 import com.diwakar.ticketdesk.repository.TicketRepository;
+import com.diwakar.ticketdesk.repository.UserRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,10 +23,14 @@ import java.util.List;
 public class TicketService {
 
     private final TicketRepository ticketRepository;
+    private final UserRepository userRepository;
     private final CurrentUserService currentUserService;
 
-    public TicketService(TicketRepository ticketRepository, CurrentUserService currentUserService) {
+    public TicketService(TicketRepository ticketRepository,
+                         UserRepository userRepository,
+                         CurrentUserService currentUserService) {
         this.ticketRepository = ticketRepository;
+        this.userRepository = userRepository;
         this.currentUserService = currentUserService;
     }
 
@@ -49,10 +56,7 @@ public class TicketService {
     @Transactional(readOnly = true)
     public TicketResponse getTicket(Long id) {
         User currentUser = currentUserService.getCurrentUser();
-
-        // Returns the ticket only if this user is allowed to see it, otherwise 404
         Ticket ticket = findTicketForUser(id, currentUser);
-
         return toResponse(ticket);
     }
 
@@ -82,16 +86,12 @@ public class TicketService {
     @Transactional
     public TicketResponse updateTicket(Long id, UpdateTicketRequest request) {
         User currentUser = currentUserService.getCurrentUser();
-
-        // A customer who does not own this ticket gets 404 here, so they never reach the checks below
         Ticket ticket = findTicketForUser(id, currentUser);
 
-        // Agents work on tickets, they do not rewrite what the customer wrote
         if (currentUser.getRole() == Role.AGENT) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Agents cannot edit ticket details");
         }
 
-        // A customer may edit only while the ticket is still OPEN (admins can always edit)
         if (currentUser.getRole() == Role.CUSTOMER && ticket.getStatus() != TicketStatus.OPEN) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A ticket can only be edited while it is OPEN");
         }
@@ -110,7 +110,6 @@ public class TicketService {
     public void deleteTicket(Long id) {
         User currentUser = currentUserService.getCurrentUser();
 
-        // SecurityConfig already blocks non-admins. This second check protects us if that rule is ever changed.
         if (currentUser.getRole() != Role.ADMIN) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only an admin can delete tickets");
         }
@@ -122,12 +121,107 @@ public class TicketService {
     }
 
     // ---------------------------------------------------------------
-    // Access rules (all in one place)
+    // Assign: OPEN -> ASSIGNED
+    // ---------------------------------------------------------------
+    @Transactional
+    public TicketResponse assignTicket(Long id, AssignTicketRequest request) {
+        User currentUser = currentUserService.getCurrentUser();
+        Ticket ticket = findTicketForUser(id, currentUser);
+
+        // Customers cannot assign tickets
+        if (currentUser.getRole() == Role.CUSTOMER) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only agents and admins can assign tickets");
+        }
+
+        // The workflow rule lives in the enum: only an OPEN ticket can become ASSIGNED
+        if (!ticket.getStatus().canMoveTo(TicketStatus.ASSIGNED)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Only an OPEN ticket can be assigned. This ticket is " + ticket.getStatus());
+        }
+
+        // Who gets the ticket?
+        User agent;
+        if (currentUser.getRole() == Role.AGENT) {
+            agent = currentUser;   // an agent can only take a ticket for themselves
+        } else {
+            // ADMIN: must say which agent
+            if (request == null || request.getAgentId() == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "agentId is required when an admin assigns a ticket");
+            }
+            agent = userRepository.findById(request.getAgentId())
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Agent not found"));
+            if (agent.getRole() != Role.AGENT) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "That user is not an agent");
+            }
+        }
+
+        ticket.setAssignedTo(agent);
+        ticket.setStatus(TicketStatus.ASSIGNED);
+
+        Ticket saved = ticketRepository.save(ticket);
+        return toResponse(saved);
+    }
+
+    // ---------------------------------------------------------------
+    // Change status: ASSIGNED -> IN_PROGRESS -> RESOLVED -> CLOSED (or back to IN_PROGRESS)
+    // ---------------------------------------------------------------
+    @Transactional
+    public TicketResponse changeStatus(Long id, ChangeStatusRequest request) {
+        User currentUser = currentUserService.getCurrentUser();
+        Ticket ticket = findTicketForUser(id, currentUser);
+
+        TicketStatus current = ticket.getStatus();
+        TicketStatus next = request.getStatus();
+
+        // Rule 1: assigning needs an agent, so it has its own endpoint
+        if (next == TicketStatus.ASSIGNED) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Use the assign endpoint (PATCH /api/tickets/{id}/assign) to assign a ticket");
+        }
+
+        // Rule 2: is this move allowed at all? (the answer comes from the enum)
+        if (!current.canMoveTo(next)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Cannot move a ticket from " + current + " to " + next);
+        }
+
+        // Rule 3: is THIS user allowed to make the move?
+        if (!canChangeStatus(ticket, currentUser)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You are not allowed to make this change");
+        }
+
+        ticket.setStatus(next);
+
+        Ticket saved = ticketRepository.save(ticket);
+        return toResponse(saved);
+    }
+
+    // ---------------------------------------------------------------
+    // Rules
     // ---------------------------------------------------------------
 
-    // Finds a ticket, but only if the user is allowed to see it.
-    // "Does not exist" and "not yours" give the SAME 404 message,
-    // so a customer cannot learn which ticket ids exist by guessing.
+    // Who may move a ticket out of its CURRENT status?
+    //   ASSIGNED or IN_PROGRESS -> the assigned agent (or an admin)
+    //   RESOLVED                -> the customer who owns the ticket (or an admin)
+    private boolean canChangeStatus(Ticket ticket, User user) {
+        if (user.getRole() == Role.ADMIN) {
+            return true;
+        }
+
+        TicketStatus current = ticket.getStatus();
+
+        if (current == TicketStatus.ASSIGNED || current == TicketStatus.IN_PROGRESS) {
+            return user.getRole() == Role.AGENT
+                    && ticket.getAssignedTo() != null
+                    && ticket.getAssignedTo().getId().equals(user.getId());
+        }
+
+        // RESOLVED: the customer decides whether it is closed or needs more work
+        return user.getRole() == Role.CUSTOMER
+                && ticket.getCreatedBy().getId().equals(user.getId());
+    }
+
+    // Finds a ticket, but only if the user is allowed to see it (otherwise 404)
     private Ticket findTicketForUser(Long id, User user) {
         Ticket ticket = ticketRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Ticket not found"));
@@ -138,19 +232,16 @@ public class TicketService {
         return ticket;
     }
 
-    // The same rules the list endpoint uses
     private boolean canView(Ticket ticket, User user) {
         if (user.getRole() == Role.ADMIN) {
             return true;
         }
 
         if (user.getRole() == Role.AGENT) {
-            // assigned to this agent, or not assigned to anyone yet
             return ticket.getAssignedTo() == null
                     || ticket.getAssignedTo().getId().equals(user.getId());
         }
 
-        // Customer: only their own tickets
         return ticket.getCreatedBy().getId().equals(user.getId());
     }
 

@@ -1,5 +1,7 @@
 package com.diwakar.ticketdesk.controller;
 
+import com.diwakar.ticketdesk.dto.AssignTicketRequest;
+import com.diwakar.ticketdesk.dto.ChangeStatusRequest;
 import com.diwakar.ticketdesk.dto.CreateTicketRequest;
 import com.diwakar.ticketdesk.dto.TicketResponse;
 import com.diwakar.ticketdesk.dto.UpdateTicketRequest;
@@ -9,6 +11,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -58,6 +61,21 @@ public class TicketController {
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteTicket(@PathVariable Long id) {
         ticketService.deleteTicket(id);
-        return ResponseEntity.noContent().build();   // 204 No Content
+        return ResponseEntity.noContent().build();
+    }
+
+    // PATCH /api/tickets/5/assign
+    // An agent sends no body. An admin sends {"agentId": 3}.
+    @PatchMapping("/{id}/assign")
+    public ResponseEntity<TicketResponse> assignTicket(@PathVariable Long id,
+                                                       @RequestBody(required = false) AssignTicketRequest request) {
+        return ResponseEntity.ok(ticketService.assignTicket(id, request));
+    }
+
+    // PATCH /api/tickets/5/status   body: {"status": "IN_PROGRESS"}
+    @PatchMapping("/{id}/status")
+    public ResponseEntity<TicketResponse> changeStatus(@PathVariable Long id,
+                                                       @Valid @RequestBody ChangeStatusRequest request) {
+        return ResponseEntity.ok(ticketService.changeStatus(id, request));
     }
 }
