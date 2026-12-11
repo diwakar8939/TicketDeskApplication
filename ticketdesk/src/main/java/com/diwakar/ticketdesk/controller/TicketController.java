@@ -2,13 +2,16 @@ package com.diwakar.ticketdesk.controller;
 
 import com.diwakar.ticketdesk.dto.CreateTicketRequest;
 import com.diwakar.ticketdesk.dto.TicketResponse;
+import com.diwakar.ticketdesk.dto.UpdateTicketRequest;
 import com.diwakar.ticketdesk.service.TicketService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -25,7 +28,7 @@ public class TicketController {
         this.ticketService = ticketService;
     }
 
-    // POST /api/tickets  (CUSTOMER only, enforced in SecurityConfig)
+    // POST /api/tickets  (CUSTOMER only)
     @PostMapping
     public ResponseEntity<TicketResponse> createTicket(@Valid @RequestBody CreateTicketRequest request) {
         TicketResponse created = ticketService.createTicket(request);
@@ -38,9 +41,23 @@ public class TicketController {
         return ResponseEntity.ok(ticketService.getTicket(id));
     }
 
-    // GET /api/tickets  (the result depends on the user's role)
+    // GET /api/tickets
     @GetMapping
     public ResponseEntity<List<TicketResponse>> getTickets() {
         return ResponseEntity.ok(ticketService.getTickets());
+    }
+
+    // PUT /api/tickets/5  (edit title and description)
+    @PutMapping("/{id}")
+    public ResponseEntity<TicketResponse> updateTicket(@PathVariable Long id,
+                                                       @Valid @RequestBody UpdateTicketRequest request) {
+        return ResponseEntity.ok(ticketService.updateTicket(id, request));
+    }
+
+    // DELETE /api/tickets/5  (ADMIN only)
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> deleteTicket(@PathVariable Long id) {
+        ticketService.deleteTicket(id);
+        return ResponseEntity.noContent().build();   // 204 No Content
     }
 }

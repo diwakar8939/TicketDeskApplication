@@ -49,8 +49,10 @@ public class SecurityConfig {
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .requestMatchers("/api/agent/**").hasAnyRole("AGENT", "ADMIN")
 
-                // NEW: only customers can create tickets (reading is open to any logged-in user)
+                // Only customers create tickets
                 .requestMatchers(HttpMethod.POST, "/api/tickets").hasRole("CUSTOMER")
+                // NEW: only admins delete tickets
+                .requestMatchers(HttpMethod.DELETE, "/api/tickets/**").hasRole("ADMIN")
 
                 .anyRequest().authenticated()
             )
