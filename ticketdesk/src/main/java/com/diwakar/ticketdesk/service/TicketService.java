@@ -3,14 +3,27 @@ package com.diwakar.ticketdesk.service;
 import com.diwakar.ticketdesk.dto.AssignTicketRequest;
 import com.diwakar.ticketdesk.dto.ChangeStatusRequest;
 import com.diwakar.ticketdesk.dto.CreateTicketRequest;
+import com.diwakar.ticketdesk.dto.HistoryResponse;
+import com.diwakar.ticketdesk.dto.PagedResponse;
 import com.diwakar.ticketdesk.dto.TicketResponse;
 import com.diwakar.ticketdesk.dto.UpdateTicketRequest;
+import com.diwakar.ticketdesk.entity.Category;
+import com.diwakar.ticketdesk.entity.HistoryAction;
+import com.diwakar.ticketdesk.entity.Priority;
 import com.diwakar.ticketdesk.entity.Role;
 import com.diwakar.ticketdesk.entity.Ticket;
 import com.diwakar.ticketdesk.entity.TicketStatus;
 import com.diwakar.ticketdesk.entity.User;
+import com.diwakar.ticketdesk.exception.InvalidStatusTransitionException;
+import com.diwakar.ticketdesk.exception.TicketNotFoundException;
 import com.diwakar.ticketdesk.repository.TicketRepository;
+import com.diwakar.ticketdesk.repository.TicketSpecifications;
 import com.diwakar.ticketdesk.repository.UserRepository;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,16 +35,22 @@ import java.util.List;
 @Service
 public class TicketService {
 
+    private static final int MAX_PAGE_SIZE = 50;
+    private static final List<String> SORTABLE_FIELDS = List.of("createdAt", "updatedAt", "title");
+
     private final TicketRepository ticketRepository;
     private final UserRepository userRepository;
     private final CurrentUserService currentUserService;
+    private final TicketHistoryService historyService;
 
     public TicketService(TicketRepository ticketRepository,
                          UserRepository userRepository,
-                         CurrentUserService currentUserService) {
+                         CurrentUserService currentUserService,
+                         TicketHistoryService historyService) {
         this.ticketRepository = ticketRepository;
         this.userRepository = userRepository;
         this.currentUserService = currentUserService;
+        this.historyService = historyService;
     }
 
     // ---------------------------------------------------------------
@@ -47,6 +66,10 @@ public class TicketService {
         ticket.setCreatedBy(currentUser);
 
         Ticket saved = ticketRepository.save(ticket);
+
+        // History is written in the SAME transaction as the ticket
+        historyService.record(saved, HistoryAction.CREATED, null, saved.getTitle(), currentUser);
+
         return toResponse(saved);
     }
 
@@ -60,24 +83,59 @@ public class TicketService {
         return toResponse(ticket);
     }
 
+    // The list: filtered, sorted and split into pages.
     @Transactional(readOnly = true)
-    public List<TicketResponse> getTickets() {
+    public PagedResponse<TicketResponse> getTickets(TicketStatus status,
+                                                    Priority priority,
+                                                    Category category,
+                                                    int page,
+                                                    int size,
+                                                    String sortBy,
+                                                    String direction) {
         User currentUser = currentUserService.getCurrentUser();
 
-        List<Ticket> tickets;
-        if (currentUser.getRole() == Role.ADMIN) {
-            tickets = ticketRepository.findAllByOrderByCreatedAtDesc();
-        } else if (currentUser.getRole() == Role.AGENT) {
-            tickets = ticketRepository.findByAssignedToOrAssignedToIsNullOrderByCreatedAtDesc(currentUser);
-        } else {
-            tickets = ticketRepository.findByCreatedByOrderByCreatedAtDesc(currentUser);
+        // Only allow sorting by fields we have chosen (never trust a field name from the client)
+        if (!SORTABLE_FIELDS.contains(sortBy)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "sortBy must be one of: " + String.join(", ", SORTABLE_FIELDS));
         }
 
-        List<TicketResponse> responses = new ArrayList<>();
-        for (Ticket ticket : tickets) {
-            responses.add(toResponse(ticket));
+        // Keep the page numbers sensible: page >= 0 and 1 <= size <= 50
+        int safePage = Math.max(page, 0);
+        int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
+
+        Sort.Direction sortDirection = "asc".equalsIgnoreCase(direction) ? Sort.Direction.ASC : Sort.Direction.DESC;
+        // The extra "id" sort keeps the order stable when two tickets have the same createdAt
+        Sort sort = Sort.by(sortDirection, sortBy).and(Sort.by(Sort.Direction.ASC, "id"));
+        Pageable pageable = PageRequest.of(safePage, safeSize, sort);
+
+        // Snap the conditions together: "what I may see" AND each filter that was given
+        Specification<Ticket> spec = Specification.where(TicketSpecifications.visibleTo(currentUser))
+                .and(TicketSpecifications.hasStatus(status))
+                .and(TicketSpecifications.hasPriority(priority))
+                .and(TicketSpecifications.hasCategory(category));
+
+        Page<Ticket> result = ticketRepository.findAll(spec, pageable);
+
+        List<TicketResponse> content = new ArrayList<>();
+        for (Ticket ticket : result.getContent()) {
+            content.add(toResponse(ticket));
         }
-        return responses;
+
+        return new PagedResponse<>(content,
+                result.getNumber(),
+                result.getSize(),
+                result.getTotalElements(),
+                result.getTotalPages(),
+                result.isLast());
+    }
+
+    // The timeline of a ticket. Visible to everyone who is allowed to see the ticket itself.
+    @Transactional(readOnly = true)
+    public List<HistoryResponse> getHistory(Long id) {
+        User currentUser = currentUserService.getCurrentUser();
+        Ticket ticket = findTicketForUser(id, currentUser);
+        return historyService.getHistory(ticket);
     }
 
     // ---------------------------------------------------------------
@@ -96,10 +154,20 @@ public class TicketService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A ticket can only be edited while it is OPEN");
         }
 
+        String oldText = describe(ticket);   // remember what it looked like BEFORE the change
+
         ticket.setTitle(request.getTitle().trim());
         ticket.setDescription(request.getDescription().trim());
 
+        String newText = describe(ticket);
+
         Ticket saved = ticketRepository.save(ticket);
+
+        // Only log it if something really changed
+        if (!oldText.equals(newText)) {
+            historyService.record(saved, HistoryAction.EDITED, oldText, newText, currentUser);
+        }
+
         return toResponse(saved);
     }
 
@@ -115,8 +183,10 @@ public class TicketService {
         }
 
         Ticket ticket = ticketRepository.findById(id)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Ticket not found"));
+                .orElseThrow(TicketNotFoundException::new);
 
+        // History rows point at the ticket, so they must go first
+        historyService.deleteHistory(ticket);
         ticketRepository.delete(ticket);
     }
 
@@ -128,23 +198,19 @@ public class TicketService {
         User currentUser = currentUserService.getCurrentUser();
         Ticket ticket = findTicketForUser(id, currentUser);
 
-        // Customers cannot assign tickets
         if (currentUser.getRole() == Role.CUSTOMER) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only agents and admins can assign tickets");
         }
 
-        // The workflow rule lives in the enum: only an OPEN ticket can become ASSIGNED
+        // The workflow rule lives in the enum
         if (!ticket.getStatus().canMoveTo(TicketStatus.ASSIGNED)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Only an OPEN ticket can be assigned. This ticket is " + ticket.getStatus());
+            throw new InvalidStatusTransitionException(ticket.getStatus(), TicketStatus.ASSIGNED);
         }
 
-        // Who gets the ticket?
         User agent;
         if (currentUser.getRole() == Role.AGENT) {
-            agent = currentUser;   // an agent can only take a ticket for themselves
+            agent = currentUser;
         } else {
-            // ADMIN: must say which agent
             if (request == null || request.getAgentId() == null) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "agentId is required when an admin assigns a ticket");
             }
@@ -159,11 +225,13 @@ public class TicketService {
         ticket.setStatus(TicketStatus.ASSIGNED);
 
         Ticket saved = ticketRepository.save(ticket);
+        historyService.record(saved, HistoryAction.ASSIGNED, null, agent.getEmail(), currentUser);
+
         return toResponse(saved);
     }
 
     // ---------------------------------------------------------------
-    // Change status: ASSIGNED -> IN_PROGRESS -> RESOLVED -> CLOSED (or back to IN_PROGRESS)
+    // Change status
     // ---------------------------------------------------------------
     @Transactional
     public TicketResponse changeStatus(Long id, ChangeStatusRequest request) {
@@ -179,10 +247,9 @@ public class TicketService {
                     "Use the assign endpoint (PATCH /api/tickets/{id}/assign) to assign a ticket");
         }
 
-        // Rule 2: is this move allowed at all? (the answer comes from the enum)
+        // Rule 2: is this move allowed at all? (the enum decides)
         if (!current.canMoveTo(next)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Cannot move a ticket from " + current + " to " + next);
+            throw new InvalidStatusTransitionException(current, next);
         }
 
         // Rule 3: is THIS user allowed to make the move?
@@ -193,6 +260,8 @@ public class TicketService {
         ticket.setStatus(next);
 
         Ticket saved = ticketRepository.save(ticket);
+        historyService.record(saved, HistoryAction.STATUS_CHANGED, current.name(), next.name(), currentUser);
+
         return toResponse(saved);
     }
 
@@ -216,7 +285,6 @@ public class TicketService {
                     && ticket.getAssignedTo().getId().equals(user.getId());
         }
 
-        // RESOLVED: the customer decides whether it is closed or needs more work
         return user.getRole() == Role.CUSTOMER
                 && ticket.getCreatedBy().getId().equals(user.getId());
     }
@@ -224,14 +292,15 @@ public class TicketService {
     // Finds a ticket, but only if the user is allowed to see it (otherwise 404)
     private Ticket findTicketForUser(Long id, User user) {
         Ticket ticket = ticketRepository.findById(id)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Ticket not found"));
+                .orElseThrow(TicketNotFoundException::new);
 
         if (!canView(ticket, user)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Ticket not found");
+            throw new TicketNotFoundException();
         }
         return ticket;
     }
 
+    // Same rules as TicketSpecifications.visibleTo. If you change one, change the other.
     private boolean canView(Ticket ticket, User user) {
         if (user.getRole() == Role.ADMIN) {
             return true;
@@ -243,6 +312,10 @@ public class TicketService {
         }
 
         return ticket.getCreatedBy().getId().equals(user.getId());
+    }
+
+    private String describe(Ticket ticket) {
+        return "Title: " + ticket.getTitle() + " | Description: " + ticket.getDescription();
     }
 
     // ---------------------------------------------------------------

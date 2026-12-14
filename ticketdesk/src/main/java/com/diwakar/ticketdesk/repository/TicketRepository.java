@@ -1,20 +1,20 @@
 package com.diwakar.ticketdesk.repository;
 
 import com.diwakar.ticketdesk.entity.Ticket;
-import com.diwakar.ticketdesk.entity.User;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
-import java.util.List;
+// JpaSpecificationExecutor lets us run queries built from the Specification pieces.
+public interface TicketRepository extends JpaRepository<Ticket, Long>, JpaSpecificationExecutor<Ticket> {
 
-public interface TicketRepository extends JpaRepository<Ticket, Long> {
-
-    // Customer: only their own tickets, newest first
-    List<Ticket> findByCreatedByOrderByCreatedAtDesc(User createdBy);
-
-    // Agent: tickets assigned to them, plus tickets with no agent yet
-    // SQL: WHERE assigned_to_id = ? OR assigned_to_id IS NULL
-    List<Ticket> findByAssignedToOrAssignedToIsNullOrderByCreatedAtDesc(User assignedTo);
-
-    // Admin: everything
-    List<Ticket> findAllByOrderByCreatedAtDesc();
+    // We re-declare this method only to add @EntityGraph.
+    // It loads createdBy and assignedTo in the SAME query as the tickets,
+    // so a page of 10 tickets costs 1 query, not 1 + 10 (the N+1 problem).
+    @Override
+    @EntityGraph(attributePaths = {"createdBy", "assignedTo"})
+    Page<Ticket> findAll(Specification<Ticket> spec, Pageable pageable);
 }

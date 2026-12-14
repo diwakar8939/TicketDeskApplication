@@ -3,8 +3,13 @@ package com.diwakar.ticketdesk.controller;
 import com.diwakar.ticketdesk.dto.AssignTicketRequest;
 import com.diwakar.ticketdesk.dto.ChangeStatusRequest;
 import com.diwakar.ticketdesk.dto.CreateTicketRequest;
+import com.diwakar.ticketdesk.dto.HistoryResponse;
+import com.diwakar.ticketdesk.dto.PagedResponse;
 import com.diwakar.ticketdesk.dto.TicketResponse;
 import com.diwakar.ticketdesk.dto.UpdateTicketRequest;
+import com.diwakar.ticketdesk.entity.Category;
+import com.diwakar.ticketdesk.entity.Priority;
+import com.diwakar.ticketdesk.entity.TicketStatus;
 import com.diwakar.ticketdesk.service.TicketService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -17,6 +22,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -38,16 +44,32 @@ public class TicketController {
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
+    // GET /api/tickets?status=OPEN&priority=HIGH&category=BUG&page=0&size=10&sortBy=createdAt&direction=desc
+    // Every parameter is optional.
+    @GetMapping
+    public ResponseEntity<PagedResponse<TicketResponse>> getTickets(
+            @RequestParam(required = false) TicketStatus status,
+            @RequestParam(required = false) Priority priority,
+            @RequestParam(required = false) Category category,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "10") int size,
+            @RequestParam(defaultValue = "createdAt") String sortBy,
+            @RequestParam(defaultValue = "desc") String direction) {
+
+        return ResponseEntity.ok(
+                ticketService.getTickets(status, priority, category, page, size, sortBy, direction));
+    }
+
     // GET /api/tickets/5
     @GetMapping("/{id}")
     public ResponseEntity<TicketResponse> getTicket(@PathVariable Long id) {
         return ResponseEntity.ok(ticketService.getTicket(id));
     }
 
-    // GET /api/tickets
-    @GetMapping
-    public ResponseEntity<List<TicketResponse>> getTickets() {
-        return ResponseEntity.ok(ticketService.getTickets());
+    // GET /api/tickets/5/history
+    @GetMapping("/{id}/history")
+    public ResponseEntity<List<HistoryResponse>> getHistory(@PathVariable Long id) {
+        return ResponseEntity.ok(ticketService.getHistory(id));
     }
 
     // PUT /api/tickets/5  (edit title and description)
@@ -64,8 +86,7 @@ public class TicketController {
         return ResponseEntity.noContent().build();
     }
 
-    // PATCH /api/tickets/5/assign
-    // An agent sends no body. An admin sends {"agentId": 3}.
+    // PATCH /api/tickets/5/assign  (an agent sends no body, an admin sends {"agentId": 3})
     @PatchMapping("/{id}/assign")
     public ResponseEntity<TicketResponse> assignTicket(@PathVariable Long id,
                                                        @RequestBody(required = false) AssignTicketRequest request) {
