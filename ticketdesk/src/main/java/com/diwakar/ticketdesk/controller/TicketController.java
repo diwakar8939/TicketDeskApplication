@@ -1,5 +1,6 @@
 package com.diwakar.ticketdesk.controller;
 
+import com.diwakar.ticketdesk.dto.AiClassificationResponse;
 import com.diwakar.ticketdesk.dto.AssignTicketRequest;
 import com.diwakar.ticketdesk.dto.ChangeStatusRequest;
 import com.diwakar.ticketdesk.dto.CreateTicketRequest;
@@ -37,15 +38,13 @@ public class TicketController {
         this.ticketService = ticketService;
     }
 
-    // POST /api/tickets  (CUSTOMER only)
+    // POST /api/tickets  (CUSTOMER only). Returns at once. The AI works in the background.
     @PostMapping
     public ResponseEntity<TicketResponse> createTicket(@Valid @RequestBody CreateTicketRequest request) {
         TicketResponse created = ticketService.createTicket(request);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
-    // GET /api/tickets?status=OPEN&priority=HIGH&category=BUG&page=0&size=10&sortBy=createdAt&direction=desc
-    // Every parameter is optional.
     @GetMapping
     public ResponseEntity<PagedResponse<TicketResponse>> getTickets(
             @RequestParam(required = false) TicketStatus status,
@@ -60,40 +59,40 @@ public class TicketController {
                 ticketService.getTickets(status, priority, category, page, size, sortBy, direction));
     }
 
-    // GET /api/tickets/5
     @GetMapping("/{id}")
     public ResponseEntity<TicketResponse> getTicket(@PathVariable Long id) {
         return ResponseEntity.ok(ticketService.getTicket(id));
     }
 
-    // GET /api/tickets/5/history
     @GetMapping("/{id}/history")
     public ResponseEntity<List<HistoryResponse>> getHistory(@PathVariable Long id) {
         return ResponseEntity.ok(ticketService.getHistory(id));
     }
 
-    // PUT /api/tickets/5  (edit title and description)
+    // GET /api/tickets/5/classification  (AGENT or ADMIN): what the AI suggested and how sure it was
+    @GetMapping("/{id}/classification")
+    public ResponseEntity<AiClassificationResponse> getClassification(@PathVariable Long id) {
+        return ResponseEntity.ok(ticketService.getClassification(id));
+    }
+
     @PutMapping("/{id}")
     public ResponseEntity<TicketResponse> updateTicket(@PathVariable Long id,
                                                        @Valid @RequestBody UpdateTicketRequest request) {
         return ResponseEntity.ok(ticketService.updateTicket(id, request));
     }
 
-    // DELETE /api/tickets/5  (ADMIN only)
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteTicket(@PathVariable Long id) {
         ticketService.deleteTicket(id);
         return ResponseEntity.noContent().build();
     }
 
-    // PATCH /api/tickets/5/assign  (an agent sends no body, an admin sends {"agentId": 3})
     @PatchMapping("/{id}/assign")
     public ResponseEntity<TicketResponse> assignTicket(@PathVariable Long id,
                                                        @RequestBody(required = false) AssignTicketRequest request) {
         return ResponseEntity.ok(ticketService.assignTicket(id, request));
     }
 
-    // PATCH /api/tickets/5/status   body: {"status": "IN_PROGRESS"}
     @PatchMapping("/{id}/status")
     public ResponseEntity<TicketResponse> changeStatus(@PathVariable Long id,
                                                        @Valid @RequestBody ChangeStatusRequest request) {

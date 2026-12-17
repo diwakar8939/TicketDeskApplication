@@ -5,5 +5,7 @@ public enum HistoryAction {
     CREATED,
     ASSIGNED,
     STATUS_CHANGED,
-    EDITED
+    EDITED,
+    AI_CLASSIFIED,   // NEW: the AI result was applied (or was stored but not applied)
+    AI_FAILED        // NEW: the AI could not classify the ticket and we gave up
 }

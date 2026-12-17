@@ -14,8 +14,7 @@ import jakarta.persistence.Table;
 
 import java.time.LocalDateTime;
 
-// One row = one thing that happened to a ticket.
-// This table is APPEND-ONLY: there are no setters, so a row cannot be changed after it is created.
+// One row = one thing that happened to a ticket. Append-only: there are no setters.
 @Entity
 @Table(name = "ticket_history")
 public class TicketHistory {
@@ -33,23 +32,22 @@ public class TicketHistory {
     private HistoryAction action;
 
     @Column(length = 1000)
-    private String oldValue;      // can be null (for example when a ticket is created)
+    private String oldValue;
 
     @Column(length = 1000)
     private String newValue;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "performed_by_id", nullable = false)
+    // CHANGED: this can now be empty. Empty means "the system did it" (for example, the AI).
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "performed_by_id")
     private User performedBy;
 
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt = LocalDateTime.now();
 
-    // JPA needs an empty constructor (protected is enough, so other code cannot use it)
     protected TicketHistory() {
     }
 
-    // The only way to create a history row
     public TicketHistory(Ticket ticket, HistoryAction action, String oldValue, String newValue, User performedBy) {
         this.ticket = ticket;
         this.action = action;
@@ -58,7 +56,6 @@ public class TicketHistory {
         this.performedBy = performedBy;
     }
 
-    // Getters only
     public Long getId() {
         return id;
     }

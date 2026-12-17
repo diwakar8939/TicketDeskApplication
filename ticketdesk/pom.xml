@@ -91,6 +91,11 @@
             <artifactId>spring-security-test</artifactId>
             <scope>test</scope>
         </dependency>
+        <dependency>
+    <groupId>org.awaitility</groupId>
+    <artifactId>awaitility</artifactId>
+    <scope>test</scope>
+    </dependency>
 
         <!-- 9. H2: small in-memory database used only by tests, so tests never touch your MySQL data -->
         <dependency>

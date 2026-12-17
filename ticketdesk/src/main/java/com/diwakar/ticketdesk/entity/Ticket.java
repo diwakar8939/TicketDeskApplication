@@ -15,7 +15,6 @@ import jakarta.persistence.Table;
 
 import java.time.LocalDateTime;
 
-// This class becomes a table named "tickets" in MySQL.
 @Entity
 @Table(name = "tickets")
 public class Ticket {
@@ -30,25 +29,26 @@ public class Ticket {
     @Column(nullable = false, length = 2000)
     private String description;
 
-    // Every new ticket starts as OPEN
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private TicketStatus status = TicketStatus.OPEN;
 
-    // Until the AI fills these in (Week 3), they get these default values
+    // Until the AI (or a human) decides, a new ticket is "not classified yet"
     @Enumerated(EnumType.STRING)
     private Priority priority = Priority.MEDIUM;
 
     @Enumerated(EnumType.STRING)
-    private Category category = Category.GENERAL;
+    private Category category = Category.UNCLASSIFIED;
 
-    // Many tickets can belong to one customer.
-    // LAZY = the User is only loaded from the database when we actually use it.
+    // true = a human should look at the category and priority
+    // (the AI was not sure, or the AI could not classify the ticket at all)
+    @Column(nullable = false)
+    private boolean needsReview = false;
+
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "created_by_id", nullable = false)
     private User createdBy;
 
-    // The agent working on the ticket. It is empty (null) until someone is assigned.
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "assigned_to_id")
     private User assignedTo;
@@ -59,17 +59,14 @@ public class Ticket {
     @Column(nullable = false)
     private LocalDateTime updatedAt = LocalDateTime.now();
 
-    // Runs automatically just before every UPDATE, so updatedAt is always fresh
     @PreUpdate
     void onUpdate() {
         this.updatedAt = LocalDateTime.now();
     }
 
-    // JPA needs an empty constructor
     public Ticket() {
     }
 
-    // Getters and setters
     public Long getId() {
         return id;
     }
@@ -116,6 +113,14 @@ public class Ticket {
 
     public void setCategory(Category category) {
         this.category = category;
+    }
+
+    public boolean isNeedsReview() {
+        return needsReview;
+    }
+
+    public void setNeedsReview(boolean needsReview) {
+        this.needsReview = needsReview;
     }
 
     public User getCreatedBy() {

@@ -1,5 +1,6 @@
 package com.diwakar.ticketdesk.service;
 
+import com.diwakar.ticketdesk.dto.AiClassificationResponse;
 import com.diwakar.ticketdesk.dto.AssignTicketRequest;
 import com.diwakar.ticketdesk.dto.ChangeStatusRequest;
 import com.diwakar.ticketdesk.dto.CreateTicketRequest;
@@ -7,6 +8,7 @@ import com.diwakar.ticketdesk.dto.HistoryResponse;
 import com.diwakar.ticketdesk.dto.PagedResponse;
 import com.diwakar.ticketdesk.dto.TicketResponse;
 import com.diwakar.ticketdesk.dto.UpdateTicketRequest;
+import com.diwakar.ticketdesk.entity.AiClassification;
 import com.diwakar.ticketdesk.entity.Category;
 import com.diwakar.ticketdesk.entity.HistoryAction;
 import com.diwakar.ticketdesk.entity.Priority;
@@ -16,9 +18,11 @@ import com.diwakar.ticketdesk.entity.TicketStatus;
 import com.diwakar.ticketdesk.entity.User;
 import com.diwakar.ticketdesk.exception.InvalidStatusTransitionException;
 import com.diwakar.ticketdesk.exception.TicketNotFoundException;
+import com.diwakar.ticketdesk.repository.AiClassificationRepository;
 import com.diwakar.ticketdesk.repository.TicketRepository;
 import com.diwakar.ticketdesk.repository.TicketSpecifications;
 import com.diwakar.ticketdesk.repository.UserRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -42,15 +46,21 @@ public class TicketService {
     private final UserRepository userRepository;
     private final CurrentUserService currentUserService;
     private final TicketHistoryService historyService;
+    private final AiClassificationRepository classificationRepository;
+    private final ApplicationEventPublisher eventPublisher;
 
     public TicketService(TicketRepository ticketRepository,
                          UserRepository userRepository,
                          CurrentUserService currentUserService,
-                         TicketHistoryService historyService) {
+                         TicketHistoryService historyService,
+                         AiClassificationRepository classificationRepository,
+                         ApplicationEventPublisher eventPublisher) {
         this.ticketRepository = ticketRepository;
         this.userRepository = userRepository;
         this.currentUserService = currentUserService;
         this.historyService = historyService;
+        this.classificationRepository = classificationRepository;
+        this.eventPublisher = eventPublisher;
     }
 
     // ---------------------------------------------------------------
@@ -66,9 +76,15 @@ public class TicketService {
         ticket.setCreatedBy(currentUser);
 
         Ticket saved = ticketRepository.save(ticket);
-
-        // History is written in the SAME transaction as the ticket
         historyService.record(saved, HistoryAction.CREATED, null, saved.getTitle(), currentUser);
+
+        // Remember that this ticket still has to be classified (status PENDING). It is saved in the SAME
+        // transaction as the ticket, so it survives even if the app restarts before the AI has run.
+        AiClassification classification = classificationRepository.save(new AiClassification(saved));
+
+        // The event is delivered only AFTER this transaction commits (see AiClassificationListener).
+        // We do NOT wait for the AI here: the customer gets the answer right away.
+        eventPublisher.publishEvent(new TicketCreatedEvent(classification.getId()));
 
         return toResponse(saved);
     }
@@ -83,7 +99,6 @@ public class TicketService {
         return toResponse(ticket);
     }
 
-    // The list: filtered, sorted and split into pages.
     @Transactional(readOnly = true)
     public PagedResponse<TicketResponse> getTickets(TicketStatus status,
                                                     Priority priority,
@@ -94,22 +109,18 @@ public class TicketService {
                                                     String direction) {
         User currentUser = currentUserService.getCurrentUser();
 
-        // Only allow sorting by fields we have chosen (never trust a field name from the client)
         if (!SORTABLE_FIELDS.contains(sortBy)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "sortBy must be one of: " + String.join(", ", SORTABLE_FIELDS));
         }
 
-        // Keep the page numbers sensible: page >= 0 and 1 <= size <= 50
         int safePage = Math.max(page, 0);
         int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
 
         Sort.Direction sortDirection = "asc".equalsIgnoreCase(direction) ? Sort.Direction.ASC : Sort.Direction.DESC;
-        // The extra "id" sort keeps the order stable when two tickets have the same createdAt
         Sort sort = Sort.by(sortDirection, sortBy).and(Sort.by(Sort.Direction.ASC, "id"));
         Pageable pageable = PageRequest.of(safePage, safeSize, sort);
 
-        // Snap the conditions together: "what I may see" AND each filter that was given
         Specification<Ticket> spec = Specification.where(TicketSpecifications.visibleTo(currentUser))
                 .and(TicketSpecifications.hasStatus(status))
                 .and(TicketSpecifications.hasPriority(priority))
@@ -130,12 +141,40 @@ public class TicketService {
                 result.isLast());
     }
 
-    // The timeline of a ticket. Visible to everyone who is allowed to see the ticket itself.
     @Transactional(readOnly = true)
     public List<HistoryResponse> getHistory(Long id) {
         User currentUser = currentUserService.getCurrentUser();
         Ticket ticket = findTicketForUser(id, currentUser);
         return historyService.getHistory(ticket);
+    }
+
+    // What the AI suggested for this ticket. Agents and admins only.
+    @Transactional(readOnly = true)
+    public AiClassificationResponse getClassification(Long id) {
+        User currentUser = currentUserService.getCurrentUser();
+        Ticket ticket = findTicketForUser(id, currentUser);
+
+        if (currentUser.getRole() == Role.CUSTOMER) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only agents and admins can see the AI classification");
+        }
+
+        AiClassification classification = classificationRepository.findByTicket(ticket)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "This ticket has no AI classification"));
+
+        AiClassificationResponse response = new AiClassificationResponse();
+        response.setTicketId(ticket.getId());
+        response.setStatus(classification.getStatus());
+        response.setCategory(classification.getCategory());
+        response.setPriority(classification.getPriority());
+        response.setSummary(classification.getSummary());
+        response.setConfidence(classification.getConfidence());
+        response.setModelName(classification.getModelName());
+        response.setApplied(classification.isApplied());
+        response.setAttempts(classification.getAttempts());
+        response.setFailureReason(classification.getFailureReason());
+        response.setCreatedAt(classification.getCreatedAt());
+        response.setUpdatedAt(classification.getUpdatedAt());
+        return response;
     }
 
     // ---------------------------------------------------------------
@@ -154,7 +193,7 @@ public class TicketService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A ticket can only be edited while it is OPEN");
         }
 
-        String oldText = describe(ticket);   // remember what it looked like BEFORE the change
+        String oldText = describe(ticket);
 
         ticket.setTitle(request.getTitle().trim());
         ticket.setDescription(request.getDescription().trim());
@@ -163,7 +202,6 @@ public class TicketService {
 
         Ticket saved = ticketRepository.save(ticket);
 
-        // Only log it if something really changed
         if (!oldText.equals(newText)) {
             historyService.record(saved, HistoryAction.EDITED, oldText, newText, currentUser);
         }
@@ -185,7 +223,8 @@ public class TicketService {
         Ticket ticket = ticketRepository.findById(id)
                 .orElseThrow(TicketNotFoundException::new);
 
-        // History rows point at the ticket, so they must go first
+        // Rows that point at the ticket must go first
+        classificationRepository.deleteByTicket(ticket);
         historyService.deleteHistory(ticket);
         ticketRepository.delete(ticket);
     }
@@ -202,7 +241,6 @@ public class TicketService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only agents and admins can assign tickets");
         }
 
-        // The workflow rule lives in the enum
         if (!ticket.getStatus().canMoveTo(TicketStatus.ASSIGNED)) {
             throw new InvalidStatusTransitionException(ticket.getStatus(), TicketStatus.ASSIGNED);
         }
@@ -241,18 +279,15 @@ public class TicketService {
         TicketStatus current = ticket.getStatus();
         TicketStatus next = request.getStatus();
 
-        // Rule 1: assigning needs an agent, so it has its own endpoint
         if (next == TicketStatus.ASSIGNED) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Use the assign endpoint (PATCH /api/tickets/{id}/assign) to assign a ticket");
         }
 
-        // Rule 2: is this move allowed at all? (the enum decides)
         if (!current.canMoveTo(next)) {
             throw new InvalidStatusTransitionException(current, next);
         }
 
-        // Rule 3: is THIS user allowed to make the move?
         if (!canChangeStatus(ticket, currentUser)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You are not allowed to make this change");
         }
@@ -268,10 +303,6 @@ public class TicketService {
     // ---------------------------------------------------------------
     // Rules
     // ---------------------------------------------------------------
-
-    // Who may move a ticket out of its CURRENT status?
-    //   ASSIGNED or IN_PROGRESS -> the assigned agent (or an admin)
-    //   RESOLVED                -> the customer who owns the ticket (or an admin)
     private boolean canChangeStatus(Ticket ticket, User user) {
         if (user.getRole() == Role.ADMIN) {
             return true;
@@ -289,7 +320,6 @@ public class TicketService {
                 && ticket.getCreatedBy().getId().equals(user.getId());
     }
 
-    // Finds a ticket, but only if the user is allowed to see it (otherwise 404)
     private Ticket findTicketForUser(Long id, User user) {
         Ticket ticket = ticketRepository.findById(id)
                 .orElseThrow(TicketNotFoundException::new);
@@ -329,6 +359,7 @@ public class TicketService {
         response.setStatus(ticket.getStatus());
         response.setPriority(ticket.getPriority());
         response.setCategory(ticket.getCategory());
+        response.setNeedsReview(ticket.isNeedsReview());
         response.setCreatedAt(ticket.getCreatedAt());
         response.setUpdatedAt(ticket.getUpdatedAt());
 

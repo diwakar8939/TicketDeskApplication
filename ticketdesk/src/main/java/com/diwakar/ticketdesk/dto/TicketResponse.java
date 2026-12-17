@@ -6,7 +6,6 @@ import com.diwakar.ticketdesk.entity.TicketStatus;
 
 import java.time.LocalDateTime;
 
-// What we send back. It holds plain values only, never the User or Ticket entity objects.
 public class TicketResponse {
 
     private Long id;
@@ -15,10 +14,11 @@ public class TicketResponse {
     private TicketStatus status;
     private Priority priority;
     private Category category;
+    private boolean needsReview;        // NEW: a human should check category and priority
     private String createdByName;
     private String createdByEmail;
-    private String assignedToName;     // null until an agent is assigned
-    private String assignedToEmail;    // null until an agent is assigned
+    private String assignedToName;
+    private String assignedToEmail;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -68,6 +68,14 @@ public class TicketResponse {
 
     public void setCategory(Category category) {
         this.category = category;
+    }
+
+    public boolean isNeedsReview() {
+        return needsReview;
+    }
+
+    public void setNeedsReview(boolean needsReview) {
+        this.needsReview = needsReview;
     }
 
     public String getCreatedByName() {

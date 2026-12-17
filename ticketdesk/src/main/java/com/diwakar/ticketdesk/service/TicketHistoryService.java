@@ -23,17 +23,14 @@ public class TicketHistoryService {
         this.historyRepository = historyRepository;
     }
 
-    // Writes one history row.
-    // This is called from TicketService methods that already started a transaction.
-    // @Transactional here JOINS that transaction (it does not start a new one), so the ticket change and
-    // the history row are saved together or not at all. If saving the history fails, the ticket change is undone.
+    // Writes one history row, in the same transaction as the change it describes.
+    // performedBy can be null: that means "the system" (for example, the AI).
     @Transactional
     public void record(Ticket ticket, HistoryAction action, String oldValue, String newValue, User performedBy) {
         TicketHistory entry = new TicketHistory(ticket, action, shorten(oldValue), shorten(newValue), performedBy);
         historyRepository.save(entry);
     }
 
-    // The timeline of one ticket, oldest event first
     @Transactional(readOnly = true)
     public List<HistoryResponse> getHistory(Ticket ticket) {
         List<TicketHistory> entries = historyRepository.findByTicketOrderByCreatedAtAscIdAsc(ticket);
@@ -45,21 +42,26 @@ public class TicketHistoryService {
             response.setAction(entry.getAction());
             response.setOldValue(entry.getOldValue());
             response.setNewValue(entry.getNewValue());
-            response.setPerformedByName(entry.getPerformedBy().getName());
-            response.setPerformedByEmail(entry.getPerformedBy().getEmail());
+
+            User performer = entry.getPerformedBy();
+            if (performer == null) {
+                response.setPerformedByName("System");     // no person did this
+            } else {
+                response.setPerformedByName(performer.getName());
+                response.setPerformedByEmail(performer.getEmail());
+            }
+
             response.setCreatedAt(entry.getCreatedAt());
             responses.add(response);
         }
         return responses;
     }
 
-    // Only used when an admin deletes the whole ticket (a history row cannot exist without its ticket)
     @Transactional
     public void deleteHistory(Ticket ticket) {
         historyRepository.deleteByTicket(ticket);
     }
 
-    // Keeps long texts (like descriptions) inside the column size
     private String shorten(String text) {
         if (text == null || text.length() <= MAX_LENGTH) {
             return text;
